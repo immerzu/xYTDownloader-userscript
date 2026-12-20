@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         xYTDownloader
 // @namespace    local:xyt-downloader
-// @version      1.1.19
+// @version      1.1.20
 // @description One-click YouTube downloader for /watch, /shorts and /live: up to 4K with audio, DASH merge, live progress, cancel and retry. No third-party download services; direct VISIONOS client.
 // @description:de YouTube-Downloader für /watch, /shorts und /live: bis 4K mit Ton, DASH-Merge, Live-Fortschritt, Abbrechen und erneut versuchen. Keine Download-Dienste von Drittanbietern, direkter VISIONOS-Client.
 // @description:ru Скачивание YouTube для /watch, /shorts и /live: до 4K со звуком, объединение DASH, прогресс в реальном времени, отмена и повтор. Без сторонних сервисов загрузки, прямой клиент VISIONOS.
@@ -67,7 +67,7 @@
   // Wenn Ede KEINE dieser Zeilen sieht, läuft das Script in Tampermonkey gar
   // nicht (Metablock-Problem, falsche Domain, deaktiviert).
   // =========================================================================
-  const MY_VERSION = '1.1.19';
+  const MY_VERSION = '1.1.20';
   console.log('[xYT] Script geladen v' + MY_VERSION);
   console.log('[xYT] Seite:', window.location.origin + window.location.pathname);
   console.log('[xYT] Instanz-Flag:', window.__xytDownloaderInstalled__);
@@ -174,15 +174,17 @@
   const $ = (sel, root) => (root || document).querySelector(sel);
 
   function getVideoId() {
-    // Auf Shorts hat die Pfad-ID Vorrang vor alten Query-Parametern.
-    try {
-      const m = window.location.pathname.match(/^\/shorts\/([^\/?&]+)/);
-      if (m && m[1]) return m[1];
-    } catch (e) { /* ignore */ }
+    // v1.0.41: Shorts-URLs (/shorts/<videoId>) haben KEINEN ?v=-Parameter —
+    // die ID steckt im Pfad. Zuerst ?v= prüfen, dann /shorts/-Pfad, dann
+    // /live/-Pfad (beendete Livestreams, v1.0.70), dann PlayerResponse.
     try {
       const p = new URLSearchParams(window.location.search);
       const v = p.get('v');
       if (v) return v;
+    } catch (e) { /* ignore */ }
+    try {
+      const m = window.location.pathname.match(/^\/shorts\/([^\/?&]+)/);
+      if (m && m[1]) return m[1];
     } catch (e) { /* ignore */ }
     try {
       const m = window.location.pathname.match(/^\/live\/([^\/?&]+)/);
@@ -1590,12 +1592,27 @@
     } catch (e) { return false; }
   }
 
+  // Wählt den besten MP4-Audio-Stream für den Merge (itag 140 AAC bevorzugt).
+  // Nur MP4-Audio (mp4a/AAC) passt in den MP4-Container — Opus/WEBM nicht.
+  function pickMergeAudio(audioOnly) {
+    if (!Array.isArray(audioOnly) || audioOnly.length === 0) return null;
+    // v1.0.98: NUR MP4-Audio. Vorher fiel die Auswahl auf beliebiges Audio
+    // zurück (z. B. WebM/Opus) — mergeFmp4 kann das nicht muxen, der Fehler
+    // fiel erst nach dem kompletten Download auf. Jetzt: kein Merge-Angebot,
+    // das Panel kennzeichnet die Qualität als „nur Video".
+    const mp4 = audioOnly.filter(function (s) { return (s.mime || '').indexOf('audio/mp4') === 0; });
+    if (mp4.length === 0) return null;
+    // Höchste Bitrate zuerst (extractStreams sortiert schon, hier zusätzlich sichern)
+    mp4.sort(function (a, b) { return (b.bitrate || 0) - (a.bitrate || 0); });
+    return mp4[0] || null;
+  }
+
   // A format ID alone cannot distinguish different dubs.
   function findRefreshStream(streams, info) {
     if (info.kind === 'audio') {
       return streams.audioOnly.find(s => s.itag === info.itag && s.trackId === info.trackId);
     }
-    return streams.videoOnly.find(s => s.itag === info.itag);
+    return streams.video.find(s => s.itag === info.itag) || streams.videoOnly.find(s => s.itag === info.itag);
   }
 
   function playerAudio(videoId) {
@@ -1638,7 +1655,10 @@
       if (s.mime === 'audio/mp4' && !byId.has(s.trackId)) byId.set(s.trackId, s);
     }
     const tracks = [...byId.values()].filter(s => s.trackId);
-    if (!tracks.length) return { selected: () => byId.get('') || null };
+    if (!tracks.length) {
+      const audio = pickMergeAudio(streams.audioOnly);
+      return { selected: () => audio };
+    }
 
     const select = document.createElement('select');
     select.setAttribute('aria-label', 'Audio');
@@ -2147,8 +2167,7 @@
 
   let btn = null;
   let panel = null;
-  let boundVideoId = getVideoId();
-  let boundShort = isShort();
+  let boundVideoId = null;
   let delegationBound = false;
 
   function ensureUi() {
@@ -2264,20 +2283,20 @@
     return null;
   }
 
-  function isShort() {
-    return /^\/shorts\/[^/]+/.test(window.location.pathname);
-  }
-
   function findAnchor() {
-    // Recycelte Shorts-Player können außerhalb des Viewports liegen.
-    if (isShort()) return document.body && { el: document.body, mode: 'shorts' };
-
     // Bevorzugt: Action-Leiste unter dem Video (Like/Teilen/...)
     const bar = getBar();
     if (bar) return { el: bar, mode: 'bar' };
     // Erst nach der Wartezeit auf den Player-Fallback zurückfallen — so erscheint
     // der Button beim Reload direkt in der Leiste statt erst oben rechts im Video.
-    if (Date.now() - barWaitStart < BAR_WAIT_MS) return null;
+    // Auf /shorts gibt es keine Action-Leiste → sofort Player-Overlay statt 4 s warten.
+    const shortsPath = /^\/shorts\//.test(window.location.pathname);
+    if (!shortsPath && Date.now() - barWaitStart < BAR_WAIT_MS) return null;
+    // Fallback: über dem Player (schwebend) — auf Shorts gibt es KEINE
+    // Action-Leiste; #shorts-player / #player-container / #shorts-container
+    // dienen dort als Anker (v1.0.41). WICHTIG: #movie_player kann existieren,
+    // aber 0×0 sein (Shorts) — deshalb das ERSTE SICHTBARE Element wählen,
+    // nicht das erste existierende (kein ||-Kurzschluss auf unsichtbare Nodes).
     const playerCandidates = [
       '#movie_player',
       'ytd-player',
@@ -2395,12 +2414,6 @@
       btn.classList.remove('xyt-dl-overlay');
       insertIntoBar(el);
       dbg('[xYT] Button in Action-Leiste injiziert (vor „Speichern", sonst ans Ende)');
-    } else if (anchor.mode === 'shorts') {
-      btn.classList.add('xyt-dl-overlay');
-      Object.assign(btn.style, {
-        position: 'fixed', bottom: '80px', right: '16px', zIndex: '9999'
-      });
-      el.appendChild(btn);
     } else {
       if (btn.parentElement) btn.remove();
       btn.style.position = 'absolute';
@@ -2641,6 +2654,10 @@
           : (autoMerge
             ? (s.mime + ' (Codec ' + (s.codec || '?') + ') + Audio audio/mp4 → wird zu EINER MP4 mit Ton zusammengeführt')
             : (s.mime + ' (Codec ' + (s.codec || '?') + ') · KEIN MP4-Audio verfügbar — wird als reine Videodatei gespeichert'));
+        // Diagnose: Kennzeichnung + Merge-Entscheidung in der Konsole
+        dbg('[xYT] DIAGNOSE-PANEL: itag=' + s.itag
+          + ' | Text="' + b.textContent + '"'
+          + ' | autoMerge=' + (autoMerge ? 'ja' : 'nein'));
         b.dataset.itag = String(s.itag || '');
         b.addEventListener('click', function () {
           const audio = picker.selected();
@@ -2653,7 +2670,14 @@
             picker.hint.textContent = 'Feste Tonspur. Bitte andere Auflösung wählen.';
             return;
           }
-          runDownload('video', s, label, videoId, title, s.hasAudio ? null : audio);
+          const autoMerge = s.hasAudio ? null : audio;
+          // v1.1.05: KEINE URL-Fragmente mehr loggen — signierte googlevideo-URLs
+          // enthalten Tokens (`sig`, `lsig`, `pot`, `ei` …). Nur Host/Pfad-Kopf.
+          let host = '?';
+          try { host = new URL(s.url).host; } catch (e) { /* ignore */ }
+          dbg('[xYT] Klick: itag=' + this.dataset.itag + ' | host=' + host
+            + (autoMerge ? ' | MERGE mit Audio itag=' + autoMerge.itag : ' | progressiv'));
+          runDownload('video', s, label, videoId, title, autoMerge);
         });
         grid.appendChild(b);
       }
@@ -2981,8 +3005,7 @@
   function scheduleRefresh() {
     setTimeout(() => {
       const id = getVideoId();
-      if (id !== boundVideoId || boundShort !== isShort()) {
-        boundShort = isShort();
+      if (id !== boundVideoId) {
         boundVideoId = id;
         barWaitStart = Date.now(); // Wartezeit für DIESES Video neu starten
         // v1.0.95: Button aus der alten Leiste lösen — sonst hängt er an einem
@@ -3013,8 +3036,7 @@
   setInterval(() => {
     if (/\/(watch|shorts|live)/.test(window.location.pathname)) {
       const id = getVideoId();
-      if (id !== boundVideoId || boundShort !== isShort()) {
-        boundShort = isShort();
+      if (id !== boundVideoId) {
         boundVideoId = id;
         barWaitStart = Date.now(); // Wartezeit für DIESES Video neu starten
         // v1.0.95: Button aus der alten Leiste lösen — sonst hängt er an einem
@@ -3026,7 +3048,7 @@
       }
       if (btn && (!btn.isConnected || !isElementVisible(btn))) {
         attachButton();
-      } else if (!isShort() && btn && btn.classList.contains('xyt-dl-overlay')) {
+      } else if (btn && btn.classList.contains('xyt-dl-overlay')) {
         // Button hängt (noch) im Player, obwohl die Leiste inzwischen da ist →
         // in die Action-Leiste hochziehen (Kern des Positionsfixes).
         const b = getBar();
@@ -3060,7 +3082,7 @@
           if (/\/(watch|shorts|live)/.test(window.location.pathname) && getVideoId()) {
             attachButton();
           }
-        } else if (!isShort() && btn.classList.contains('xyt-dl-overlay')) {
+        } else if (btn.classList.contains('xyt-dl-overlay')) {
           // Sobald die Action-Leiste sichtbar wird, den Button aus dem Player holen.
           const b = getBar();
           if (b && isElementVisible(b)) attachButton();
