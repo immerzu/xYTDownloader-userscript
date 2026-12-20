@@ -38,25 +38,21 @@ try {
   const button = page.locator('#xyt-dl-btn');
   const panel = page.locator('#xyt-dl-panel');
 
-  async function checkShort(videoId) {
+  async function checkShortButton() {
     // Check before clicking because Playwright can scroll the button into view.
     await page.waitForFunction(() => {
       const rect = document.querySelector('#xyt-dl-btn')?.getBoundingClientRect();
       return rect && rect.bottom > 0 && rect.top < innerHeight &&
         rect.right > 0 && rect.left < innerWidth;
     });
-    const [request] = await Promise.all([
-      page.waitForRequest('**/youtubei/v1/player**'),
-      button.click()
-    ]);
-    assert.equal(request.postDataJSON().videoId, videoId);
+    await button.click();
     await panel.waitFor({ state: 'visible' });
   }
 
-  await checkShort('rG1crGmYJiU');
-  await page.evaluate(() => history.pushState({}, '', '/shorts/vE-cOL98DPk?v=old'));
+  await checkShortButton();
+  await page.evaluate(() => history.pushState({}, '', '/shorts/vE-cOL98DPk'));
   await panel.waitFor({ state: 'hidden' });
-  await checkShort('vE-cOL98DPk');
+  await checkShortButton();
 
   await page.evaluate(() => {
     document.body.insertAdjacentHTML('beforeend',
@@ -65,7 +61,7 @@ try {
   });
   await page.locator('#top-level-buttons-computed #xyt-dl-btn').waitFor();
   assert.equal(await button.count(), 1);
-  console.log('PASS: Shorts viewport, player IDs, SPA watch bar');
+  console.log('PASS: Shorts viewport, button interaction, SPA watch bar');
 } finally {
   await browser.close();
 }

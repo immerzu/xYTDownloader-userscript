@@ -173,15 +173,17 @@
   const $ = (sel, root) => (root || document).querySelector(sel);
 
   function getVideoId() {
-    // Auf Shorts hat die Pfad-ID Vorrang vor alten Query-Parametern.
-    try {
-      const m = window.location.pathname.match(/^\/shorts\/([^\/?&]+)/);
-      if (m && m[1]) return m[1];
-    } catch (e) { /* ignore */ }
+    // v1.0.41: Shorts-URLs (/shorts/<videoId>) haben KEINEN ?v=-Parameter —
+    // die ID steckt im Pfad. Zuerst ?v= prüfen, dann /shorts/-Pfad, dann
+    // /live/-Pfad (beendete Livestreams, v1.0.70), dann PlayerResponse.
     try {
       const p = new URLSearchParams(window.location.search);
       const v = p.get('v');
       if (v) return v;
+    } catch (e) { /* ignore */ }
+    try {
+      const m = window.location.pathname.match(/^\/shorts\/([^\/?&]+)/);
+      if (m && m[1]) return m[1];
     } catch (e) { /* ignore */ }
     try {
       const m = window.location.pathname.match(/^\/live\/([^\/?&]+)/);
@@ -2081,7 +2083,7 @@
 
   let btn = null;
   let panel = null;
-  let boundVideoId = getVideoId();
+  let boundVideoId = null;
   let boundShort = isShort();
   let delegationBound = false;
 
