@@ -1,13 +1,14 @@
 // ==UserScript==
 // @name         xYTDownloader
 // @namespace    local:xyt-downloader
-// @version      1.1.18
+// @version      1.1.20
 // @description One-click YouTube downloader for /watch, /shorts and /live: up to 4K with audio, DASH merge, live progress, cancel and retry. No third-party download services; direct VISIONOS client.
 // @description:de YouTube-Downloader für /watch, /shorts und /live: bis 4K mit Ton, DASH-Merge, Live-Fortschritt, Abbrechen und erneut versuchen. Keine Download-Dienste von Drittanbietern, direkter VISIONOS-Client.
 // @description:ru Скачивание YouTube для /watch, /shorts и /live: до 4K со звуком, объединение DASH, прогресс в реальном времени, отмена и повтор. Без сторонних сервисов загрузки, прямой клиент VISIONOS.
 // @author       Ede
 // @match        https://www.youtube.com/*
 // @match        https://youtube.com/*
+// @grant        unsafeWindow
 // @grant        GM_download
 // @grant        GM_addStyle
 // @connect      googlevideo.com
@@ -66,7 +67,7 @@
   // Wenn Ede KEINE dieser Zeilen sieht, läuft das Script in Tampermonkey gar
   // nicht (Metablock-Problem, falsche Domain, deaktiviert).
   // =========================================================================
-  const MY_VERSION = '1.1.18';
+  const MY_VERSION = '1.1.20';
   console.log('[xYT] Script geladen v' + MY_VERSION);
   console.log('[xYT] Seite:', window.location.origin + window.location.pathname);
   console.log('[xYT] Instanz-Flag:', window.__xytDownloaderInstalled__);
@@ -970,9 +971,7 @@
         return fetchAndroidVrPlayer(refreshInfo.videoId, signal).then(function (pr) {
           const streams = extractStreams(pr);
           // passenden Stream finden (für Audio- oder Video-Downstream)
-          const mine = (refreshInfo.kind === 'audio')
-            ? streams.audioOnly.find(function (s) { return s.itag === refreshInfo.itag; })
-            : streams.video.find(function (s) { return s.itag === refreshInfo.itag; });
+          const mine = findRefreshStream(streams, refreshInfo);
           if (mine && mine.url) {
             currentUrl = String(mine.url);
             dbg('[xYT] FRISCHE URL erhalten — setze ab Byte ' + received + ' fort.');
@@ -1382,8 +1381,7 @@
     if (!info || !info.videoId || !info.itag) return null;
     const pr = await fetchAndroidVrPlayer(info.videoId, signal);
     const streams = extractStreams(pr);
-    const list = info.kind === 'audio' ? streams.audioOnly : streams.video;
-    const found = list.find(function (s) { return s.itag === info.itag; });
+    const found = findRefreshStream(streams, info);
     return found && found.url ? safeMediaUrl(found.url) : null;
   }
 
@@ -1594,19 +1592,84 @@
     } catch (e) { return false; }
   }
 
-  // Wählt den besten MP4-Audio-Stream für den Merge (itag 140 AAC bevorzugt).
-  // Nur MP4-Audio (mp4a/AAC) passt in den MP4-Container — Opus/WEBM nicht.
-  function pickMergeAudio(audioOnly) {
-    if (!Array.isArray(audioOnly) || audioOnly.length === 0) return null;
-    // v1.0.98: NUR MP4-Audio. Vorher fiel die Auswahl auf beliebiges Audio
-    // zurück (z. B. WebM/Opus) — mergeFmp4 kann das nicht muxen, der Fehler
-    // fiel erst nach dem kompletten Download auf. Jetzt: kein Merge-Angebot,
-    // das Panel kennzeichnet die Qualität als „nur Video".
-    const mp4 = audioOnly.filter(function (s) { return (s.mime || '').indexOf('audio/mp4') === 0; });
-    if (mp4.length === 0) return null;
-    // Höchste Bitrate zuerst (extractStreams sortiert schon, hier zusätzlich sichern)
-    mp4.sort(function (a, b) { return (b.bitrate || 0) - (a.bitrate || 0); });
-    return mp4[0] || null;
+  // A format ID alone cannot distinguish different dubs.
+  function findRefreshStream(streams, info) {
+    if (info.kind === 'audio') {
+      return streams.audioOnly.find(s => s.itag === info.itag && s.trackId === info.trackId);
+    }
+    return streams.videoOnly.find(s => s.itag === info.itag);
+  }
+
+  function playerAudio(videoId) {
+    const page = typeof unsafeWindow === 'undefined' ? window : unsafeWindow;
+    const players = page.document.querySelectorAll('#movie_player, #shorts-player, .html5-video-player');
+    for (const player of players) {
+      try {
+        const data = player.getVideoData?.();
+        const id = data?.video_id || data?.videoId;
+        if (id ? id !== videoId : !isElementInViewport(player)) continue;
+        const track = player.getAudioTrack?.();
+        if (!track) continue;
+        const key = typeof track === 'string' ? track : track.id || track.audioTrackId;
+        const language = track.languageCode || track.language?.code || track.language?.id || (typeof track.language === 'string' && track.language);
+        if (key || language) return { key, language };
+      } catch (_) { /* Player API may be unavailable during navigation. */ }
+    }
+    return null;
+  }
+
+  function matchTrack(tracks, current) {
+    if (!current) {
+      if (tracks.length === 1) return tracks[0];
+      return tracks.find(s => /\boriginal\b/i.test(s.trackName)) ||
+        tracks.find(s => s.trackDefault);
+    }
+    const exact = tracks.find(s => s.trackId === current.key);
+    if (exact) return exact;
+    // Distinct YouTube track suffixes can denote different dubs in one language.
+    if (/\.\d+$/.test(current.key)) return null;
+    const lang = String(current.language || current.key || '').split('.')[0].toLowerCase();
+    const matches = tracks.filter(s => s.trackId.split('.')[0].toLowerCase() === lang);
+    return matches.length === 1 ? matches[0] : null;
+  }
+
+  function audioPicker(streams, videoId) {
+    // extractStreams sorts by bitrate. Keep the best MP4 per track.
+    const byId = new Map();
+    for (const s of streams.audioOnly) {
+      if (s.mime === 'audio/mp4' && !byId.has(s.trackId)) byId.set(s.trackId, s);
+    }
+    const tracks = [...byId.values()].filter(s => s.trackId);
+    if (!tracks.length) return { selected: () => byId.get('') || null };
+
+    const select = document.createElement('select');
+    select.setAttribute('aria-label', 'Audio');
+    select.style.cssText = 'width:100%;margin-bottom:8px;padding:5px;color:#fff;background:#383838';
+    const auto = new Option('Auto', '');
+    select.add(auto);
+    for (const s of tracks) {
+      const label = s.trackName ? s.trackName + ' (' + s.trackId + ')' : s.trackId;
+      select.add(new Option(label, s.trackId));
+    }
+    const hint = document.createElement('div');
+    hint.className = 'xyt-dl-status';
+    panel.append(select, hint);
+
+    function selected() {
+      const current = playerAudio(videoId);
+      const match = matchTrack(tracks, current);
+      const name = match && (match.trackName || match.trackId);
+      auto.textContent = match ? (current ? 'Player · ' : 'Auto · ') + name : 'Audio auswählen';
+      hint.textContent = '';
+      if (select.value) return byId.get(select.value);
+      if (!match) hint.textContent = 'Keine passende Tonspur. Bitte Audio auswählen.';
+      else if (!current && tracks.length > 1) hint.textContent = 'Player-Tonspur unbekannt. Auswahl prüfen.';
+      return match;
+    }
+    select.addEventListener('change', selected);
+    select.addEventListener('focus', selected);
+    selected();
+    return { selected, hint, selectable: true };
   }
 
   // v1.0.98: kompakte Codec-/Container-Labels für die Qualitätsauswahl.
@@ -1842,6 +1905,9 @@
     function normalize(f, srcArray) {
       return {
         itag: f.itag,
+        trackId: String(f.audioTrack?.id || ''),
+        trackName: f.audioTrack?.displayName || '',
+        trackDefault: !!f.audioTrack?.audioIsDefault,
         url: f.url,
         height: f.height || 0,
         width: f.width || 0,
@@ -2532,8 +2598,8 @@
     // Suffixe, keine 144p/240p. Jeder Klick liefert Video MIT TON: progressive
     // Streams direkt, DASH-Video-only automatisch per Merge (bestes MP4-Audio).
     // =====================================================================
-    const audioOnly = streams.audioOnly || [];
-    const mergeAudio = pickMergeAudio(audioOnly); // für DASH-Streams (itag 140 bevorzugt)
+    const picker = audioPicker(streams, videoId);
+    const canMerge = picker.selectable || !!picker.selected();
     // v1.0.41: Filter über s.res (Label-Auflösung) — bei Shorts ist height die
     // lange Hochkant-Seite, nur res entspricht der angezeigten Auflösung.
     const video = (streams.video || []).filter(function (s) { return (s.res || 0) >= 360; });
@@ -2546,7 +2612,11 @@
     } else {
       const grid = document.createElement('div');
       grid.className = 'xyt-dl-grid';
-      for (const s of video) {
+      for (const item of video) {
+        // A muxed stream cannot switch languages. Prefer a matching DASH rendition.
+        const s = picker.selectable
+          ? streams.videoOnly.find(v => v.res === item.res && v.mime === 'video/mp4') || item
+          : item;
         const b = document.createElement('button');
         b.type = 'button';
         b.className = 'xyt-dl-opt';
@@ -2554,7 +2624,7 @@
         // und ein knapper Ton-Status. Details stehen im Tooltip (b.title).
         const label = s.label + (s.fps >= 60 ? ' ' + s.fps + 'fps' : '');
         const sizeTxt = s.size ? ' · ' + formatBytes(s.size) : '';
-        const autoMerge = s.hasAudio ? null : mergeAudio;
+        const autoMerge = !s.hasAudio && canMerge;
         const tech = (containerLabel(s.mime) || '?') + (shortCodec(s.codec) ? '/' + shortCodec(s.codec) : '');
         let tonTxt = '';
         if (s.hasAudio) tonTxt = ' · mit Ton';
@@ -2564,21 +2634,21 @@
         b.title = s.hasAudio
           ? (s.mime + ' (Codec ' + (s.codec || '?') + ') · enthält bereits Ton')
           : (autoMerge
-            ? (s.mime + ' (Codec ' + (s.codec || '?') + ') + Audio ' + autoMerge.mime + ' → wird zu EINER MP4 mit Ton zusammengeführt')
+            ? (s.mime + ' (Codec ' + (s.codec || '?') + ') + Audio audio/mp4 → wird zu EINER MP4 mit Ton zusammengeführt')
             : (s.mime + ' (Codec ' + (s.codec || '?') + ') · KEIN MP4-Audio verfügbar — wird als reine Videodatei gespeichert'));
-        // Diagnose: Kennzeichnung + Merge-Entscheidung in der Konsole
-        dbg('[xYT] DIAGNOSE-PANEL: itag=' + s.itag
-          + ' | Text="' + b.textContent + '"'
-          + ' | autoMerge=' + (autoMerge ? 'ja (Audio itag ' + autoMerge.itag + ')' : 'nein'));
         b.dataset.itag = String(s.itag || '');
         b.addEventListener('click', function () {
-          // v1.1.05: KEINE URL-Fragmente mehr loggen — signierte googlevideo-URLs
-          // enthalten Tokens (`sig`, `lsig`, `pot`, `ei` …). Nur Host/Pfad-Kopf.
-          let host = '?';
-          try { host = new URL(s.url).host; } catch (e) { /* ignore */ }
-          dbg('[xYT] Klick: itag=' + this.dataset.itag + ' | host=' + host
-            + (autoMerge ? ' | MERGE mit Audio itag=' + autoMerge.itag : ' | progressiv'));
-          runDownload('video', s, label, videoId, title, autoMerge);
+          const audio = picker.selected();
+          if (picker.selectable && !audio) return;
+          if (picker.selectable && s.mime !== 'video/mp4' && !s.hasAudio) {
+            picker.hint.textContent = 'Bitte eine MP4-Auflösung wählen.';
+            return;
+          }
+          if (s.hasAudio && picker.selectable && s.trackId !== audio.trackId) {
+            picker.hint.textContent = 'Feste Tonspur. Bitte andere Auflösung wählen.';
+            return;
+          }
+          runDownload('video', s, label, videoId, title, s.hasAudio ? null : audio);
         });
         grid.appendChild(b);
       }
@@ -2730,7 +2800,7 @@
             vInitEnd: vInitEnd, aInitEnd: aInitEnd,
             vStart: vInitEnd + 1, aStart: aInitEnd + 1,
             vRefreshInfo: { itag: stream.itag, videoId: videoId, kind: 'video' },
-            aRefreshInfo: { itag: mergeAudio.itag, videoId: videoId, kind: 'audio' },
+            aRefreshInfo: { itag: mergeAudio.itag, trackId: mergeAudio.trackId, videoId: videoId, kind: 'audio' },
             signal: signal,
             onProgress: function (rec, tot) { updateProgress('Video+Audio', rec, tot); }
           });
@@ -2751,7 +2821,7 @@
         // Beide Streams PARALLEL laden (jeder mit eigener Chunk-Kette)
         const vPromise = downloadStreamBytes(stream.url, stream.size, function (received) { vRecv = received; reportMerge(); }, { itag: stream.itag, videoId: videoId, kind: 'video' }, stream, signal);
         // Verhindert eine unhandled rejection, wenn das Video zuerst aufgibt.
-        const aPromise = downloadStreamBytes(mergeAudio.url, mergeAudio.size, function (received) { aRecv = received; reportMerge(); }, { itag: mergeAudio.itag, videoId: videoId, kind: 'audio' }, mergeAudio, signal);
+        const aPromise = downloadStreamBytes(mergeAudio.url, mergeAudio.size, function (received) { aRecv = received; reportMerge(); }, { itag: mergeAudio.itag, trackId: mergeAudio.trackId, videoId: videoId, kind: 'audio' }, mergeAudio, signal);
         aPromise.catch(function () { /* wird unten ausgewertet */ });
         let vBytes;
         try {
