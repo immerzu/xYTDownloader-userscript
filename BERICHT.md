@@ -1465,3 +1465,9 @@ Metablock enthält jetzt dauerhaft:
 **Build:** `Ausgabe\xyt-downloader-v1.1.18.user.js`, 158.870 B, MD5 `e3b93372052e593c5ead500604bbfdfa`, SHA-256 `28baa391a82387376ea31f2f691e8984c5fb87fe4f254d454a81d0b5a2eb9754`.
 
 **Release (2026-11-11):** Commit `d5e3c57`, Tag/Release `v1.1.18` mit Asset; GF übernahm automatisch (`code_updated_at` 2026-11-11T06:01:00Z, `code_size` 155842); Installationsdatei nach Entfernen der beiden Update-Zeilen zeilengleich (3026/3026, 0 Abweichungen).
+
+## v1.1.19 — Shorts: sichtbarer Download-Button
+
+`findAnchor` / `attachButton`: Zwei Reel-Renderer in Chromium, der erste außerhalb des Viewports. Vorher scheiterte `python tests/test-shorts.py` mit „viewport ratio 0“. Der Button sitzt auf Shorts jetzt fest im Viewport am body. `getVideoId` bevorzugt die Shorts-Pfad-ID. Der SPA-Wechsel zu /watch wird auch bei gleicher ID erkannt.
+
+Nachher: `python tests/test-shorts.py` → PASS: Shorts viewport, player IDs, SPA watch bar (Exit 0). Simulierte Seite und Player-Antwort, geprüft wurden Klicks für rG1crGmYJiU und vE-cOL98DPk sowie genau ein Button zurück in der Watch-Leiste. `node tests/test-range-fallback.mjs` → 16 ok, 0 fehlgeschlagen (Exit 0). Syntaxprüfung, cmp und md5sum erfolgreich. YouTube-Zugriff am Proxy gesperrt (403), kein echter Download getestet.
