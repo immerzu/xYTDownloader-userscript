@@ -2084,6 +2084,7 @@
   let btn = null;
   let panel = null;
   let boundVideoId = null;
+  let boundShort = isShort();
   let delegationBound = false;
 
   function ensureUi() {
@@ -2199,20 +2200,20 @@
     return null;
   }
 
+  function isShort() {
+    return /^\/shorts\/[^/]+/.test(window.location.pathname);
+  }
+
   function findAnchor() {
+    // Recycelte Shorts-Player können außerhalb des Viewports liegen.
+    if (isShort()) return document.body && { el: document.body, mode: 'shorts' };
+
     // Bevorzugt: Action-Leiste unter dem Video (Like/Teilen/...)
     const bar = getBar();
     if (bar) return { el: bar, mode: 'bar' };
     // Erst nach der Wartezeit auf den Player-Fallback zurückfallen — so erscheint
     // der Button beim Reload direkt in der Leiste statt erst oben rechts im Video.
-    // Auf /shorts gibt es keine Action-Leiste → sofort Player-Overlay statt 4 s warten.
-    const shortsPath = /^\/shorts\//.test(window.location.pathname);
-    if (!shortsPath && Date.now() - barWaitStart < BAR_WAIT_MS) return null;
-    // Fallback: über dem Player (schwebend) — auf Shorts gibt es KEINE
-    // Action-Leiste; #shorts-player / #player-container / #shorts-container
-    // dienen dort als Anker (v1.0.41). WICHTIG: #movie_player kann existieren,
-    // aber 0×0 sein (Shorts) — deshalb das ERSTE SICHTBARE Element wählen,
-    // nicht das erste existierende (kein ||-Kurzschluss auf unsichtbare Nodes).
+    if (Date.now() - barWaitStart < BAR_WAIT_MS) return null;
     const playerCandidates = [
       '#movie_player',
       'ytd-player',
@@ -2330,6 +2331,12 @@
       btn.classList.remove('xyt-dl-overlay');
       insertIntoBar(el);
       dbg('[xYT] Button in Action-Leiste injiziert (vor „Speichern", sonst ans Ende)');
+    } else if (anchor.mode === 'shorts') {
+      btn.classList.add('xyt-dl-overlay');
+      Object.assign(btn.style, {
+        position: 'fixed', bottom: '80px', right: '16px', zIndex: '9999'
+      });
+      el.appendChild(btn);
     } else {
       if (btn.parentElement) btn.remove();
       btn.style.position = 'absolute';
@@ -2906,7 +2913,8 @@
   function scheduleRefresh() {
     setTimeout(() => {
       const id = getVideoId();
-      if (id !== boundVideoId) {
+      if (id !== boundVideoId || boundShort !== isShort()) {
+        boundShort = isShort();
         boundVideoId = id;
         barWaitStart = Date.now(); // Wartezeit für DIESES Video neu starten
         // v1.0.95: Button aus der alten Leiste lösen — sonst hängt er an einem
@@ -2937,7 +2945,8 @@
   setInterval(() => {
     if (/\/(watch|shorts|live)/.test(window.location.pathname)) {
       const id = getVideoId();
-      if (id !== boundVideoId) {
+      if (id !== boundVideoId || boundShort !== isShort()) {
+        boundShort = isShort();
         boundVideoId = id;
         barWaitStart = Date.now(); // Wartezeit für DIESES Video neu starten
         // v1.0.95: Button aus der alten Leiste lösen — sonst hängt er an einem
@@ -2949,7 +2958,7 @@
       }
       if (btn && (!btn.isConnected || !isElementVisible(btn))) {
         attachButton();
-      } else if (btn && btn.classList.contains('xyt-dl-overlay')) {
+      } else if (!isShort() && btn && btn.classList.contains('xyt-dl-overlay')) {
         // Button hängt (noch) im Player, obwohl die Leiste inzwischen da ist →
         // in die Action-Leiste hochziehen (Kern des Positionsfixes).
         const b = getBar();
@@ -2983,7 +2992,7 @@
           if (/\/(watch|shorts|live)/.test(window.location.pathname) && getVideoId()) {
             attachButton();
           }
-        } else if (btn.classList.contains('xyt-dl-overlay')) {
+        } else if (!isShort() && btn.classList.contains('xyt-dl-overlay')) {
           // Sobald die Action-Leiste sichtbar wird, den Button aus dem Player holen.
           const b = getBar();
           if (b && isElementVisible(b)) attachButton();
