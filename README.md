@@ -4,7 +4,7 @@ One-click YouTube video downloader userscript for Tampermonkey / Violentmonkey.
 
 ![Greasy Fork](https://img.shields.io/badge/Greasy%20Fork-xYTDownloader-3ea6ff)
 
-**Current version / Aktuelle Version:** 1.1.17 (2026-10-22)
+**Current version / Aktuelle Version:** 1.1.19 (2026-12-22)
 
 ---
 
@@ -28,6 +28,7 @@ YouTube-Downloader-Userscript mit einem Klick. Video, Short oder beendeten Lives
 
 - Works on `/watch` and `/shorts` (including scrolling between Shorts), plus `/live` (finished livestreams / VODs)
 - All qualities up to 4K, each with audio
+- Audio-only download ("Nur Tonspur"): AAC/MP4 (.m4a) or Opus/WebM (.webm), without video and without merging
 - Automatic DASH merging for high resolutions (video + audio into one MP4)
 - Direct download from YouTube (VISIONOS Innertube client — direct googlevideo streams, no external API)
 - Library-free fMP4 box merging — no ffmpeg needed

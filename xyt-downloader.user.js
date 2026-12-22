@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         xYTDownloader
 // @namespace    local:xyt-downloader
-// @version      1.1.18
+// @version      1.1.19
 // @description One-click YouTube downloader for /watch, /shorts and /live: up to 4K with audio, DASH merge, live progress, cancel and retry. No third-party download services; direct VISIONOS client.
 // @description:de YouTube-Downloader für /watch, /shorts und /live: bis 4K mit Ton, DASH-Merge, Live-Fortschritt, Abbrechen und erneut versuchen. Keine Download-Dienste von Drittanbietern, direkter VISIONOS-Client.
 // @description:ru Скачивание YouTube для /watch, /shorts и /live: до 4K со звуком, объединение DASH, прогресс в реальном времени, отмена и повтор. Без сторонних сервисов загрузки, прямой клиент VISIONOS.
@@ -66,7 +66,7 @@
   // Wenn Ede KEINE dieser Zeilen sieht, läuft das Script in Tampermonkey gar
   // nicht (Metablock-Problem, falsche Domain, deaktiviert).
   // =========================================================================
-  const MY_VERSION = '1.1.18';
+  const MY_VERSION = '1.1.19';
   console.log('[xYT] Script geladen v' + MY_VERSION);
   console.log('[xYT] Seite:', window.location.origin + window.location.pathname);
   console.log('[xYT] Instanz-Flag:', window.__xytDownloaderInstalled__);
@@ -627,7 +627,9 @@
       // v1.0.98: zentrale Fortschrittsanzeige (Phase · Menge · Tempo · Restzeit),
       // gedrosselt in updateProgress(); bei unbekannter Größe wächst der Balken
       // weiterhin statisch statt zu springen.
-      updateProgress('Video', received, knownTotal);
+      // v1.1.19: Phase aus resetProgress übernehmen (Audio-only-Downloads
+      // melden „Audio" statt „Video"); Fallback bleibt „Video".
+      updateProgress(dlPhase || 'Video', received, knownTotal);
     }
 
     // v1.0.38: Bei unbekannter Größe (progressive Formate liefern in der
@@ -2067,6 +2069,10 @@
     /* v1.0.42: .xyt-dl-sub + details.xyt-dl-details-Regeln entfernt — seit dem
        flachen Panel (v1.0.40) nicht mehr verwendet (kein Untermenü mehr). */
     #xyt-dl-panel .xyt-dl-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    /* v1.1.19: Nur-Tonspur-Bereich unter der Videoauswahl */
+    #xyt-dl-panel .xyt-dl-audio { margin-top: 12px; padding-top: 10px; border-top: 1px solid #444; }
+    #xyt-dl-panel .xyt-dl-audio-title { font-size: 12px; color: #aaa; margin-bottom: 6px; }
+    #xyt-dl-panel .xyt-dl-audio .xyt-dl-opt { width: 100%; margin-bottom: 6px; }
     #xyt-dl-panel .xyt-dl-opt {
       border: 1px solid #555; background: #3f3f3f; color: #fff;
       border-radius: 8px; padding: 6px 8px; cursor: pointer; text-align: left; font-size: 13px;
@@ -2585,6 +2591,54 @@
       panel.appendChild(grid);
     }
 
+    // =====================================================================
+    // v1.1.19: NUR TONSPUR — die DASH-Audio-only-Streams separat anbieten.
+    // Pro Container/Codec nur die höchste Bitrate (audioOnly ist bereits nach
+    // Bitrate absteigend sortiert). Der Klick startet runDownload('audio')
+    // ohne Video und ohne Merge; gespeichert wird .m4a (AAC/MP4) bzw. .webm.
+    // =====================================================================
+    const audioChoices = [];
+    {
+      const seen = new Set();
+      for (const s of audioOnly) {
+        const family = (containerLabel(s.mime) || '?') + '/' + (shortCodec(s.codec) || '?');
+        if (seen.has(family)) continue;
+        seen.add(family);
+        audioChoices.push(s);
+      }
+    }
+    if (audioChoices.length > 0) {
+      const audioBox = document.createElement('div');
+      audioBox.className = 'xyt-dl-audio';
+      const audioTitle = document.createElement('div');
+      audioTitle.className = 'xyt-dl-audio-title';
+      audioTitle.textContent = 'Nur Tonspur (Audio)';
+      audioBox.appendChild(audioTitle);
+      for (const s of audioChoices) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'xyt-dl-opt';
+        const kbps = s.bitrate ? Math.round(s.bitrate / 1000) + ' kbps' : '';
+        const label = [shortCodec(s.codec) || 'Audio', kbps].filter(Boolean).join(' · ');
+        const cont = containerLabel(s.mime) || '?';
+        const sizeTxt = s.size ? ' · ' + formatBytes(s.size) : '';
+        const ext = String(s.mime || '').toLowerCase().indexOf('audio/webm') === 0 ? '.webm' : '.m4a';
+        b.textContent = '♪ Tonspur · ' + label + ' · ' + cont + sizeTxt;
+        b.title = s.mime + ' (Codec ' + (s.codec || '?') + ') · nur Tonspur ohne Video → ' + ext;
+        dbg('[xYT] DIAGNOSE-AUDIO: itag=' + s.itag + ' | Text="' + b.textContent + '" | bitrate=' + (s.bitrate || 0));
+        b.dataset.itag = String(s.itag || '');
+        b.dataset.kind = 'audio';
+        b.addEventListener('click', function () {
+          let host = '?';
+          try { host = new URL(s.url).host; } catch (e) { /* ignore */ }
+          dbg('[xYT] Klick: itag=' + this.dataset.itag + ' | host=' + host + ' | AUDIO-ONLY');
+          runDownload('audio', s, label, videoId, title, null);
+        });
+        audioBox.appendChild(b);
+      }
+      panel.appendChild(audioBox);
+    }
+
     panel.dataset.videoId = videoId || '';
     refreshPanelRefs();
   }
@@ -2623,7 +2677,7 @@
     dlCancelled = false;
     dlAbort = (typeof AbortController === 'function') ? new AbortController() : null;
     const signal = dlAbort ? dlAbort.signal : null;
-    resetProgress('Video');
+    resetProgress(kind === 'audio' ? 'Audio' : 'Video');
     // v1.1.03: Ein neuer Download macht Schließ-Timer eines vorigen Laufs
     // ungültig — sonst könnte ein alter Timer den neuen Status ausblenden.
     invalidatePanelClose();
@@ -2669,8 +2723,12 @@
       hint.textContent = stream && stream.size ? ('Dateigröße: ' + formatBytes(stream.size) + ' — wird direkt von YouTube geladen.') : 'Download läuft direkt von YouTube.';
       panel.appendChild(hint);
 
-      const ext = (kind === 'video' ? '.mp4' : '.m4a');
-      const filename = sanitizeFilename(title) + ' [' + label + ']' + ext;
+      // v1.1.19: Nur-Tonspur — Endung passend zum Audio-Container (.m4a für
+      // AAC/MP4, .webm für Opus/WebM); Label wird für den Dateinamen gesäubert.
+      const audioWebm = kind !== 'video'
+        && String((stream && stream.mime) || '').toLowerCase().indexOf('audio/webm') === 0;
+      const ext = kind === 'video' ? '.mp4' : (audioWebm ? '.webm' : '.m4a');
+      const filename = sanitizeFilename(title) + ' [' + sanitizeFilename(label) + ']' + ext;
 
       // v1.1.13: Größen-Guard für BEIDE Pfade (progressiv und Merge), also VOR
       // dem ersten Request. Sonst würde ein zu großer Stream erst nach GB

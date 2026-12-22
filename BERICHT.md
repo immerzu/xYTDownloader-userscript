@@ -1465,3 +1465,21 @@ Metablock enthält jetzt dauerhaft:
 **Build:** `Ausgabe\xyt-downloader-v1.1.18.user.js`, 158.870 B, MD5 `e3b93372052e593c5ead500604bbfdfa`, SHA-256 `28baa391a82387376ea31f2f691e8984c5fb87fe4f254d454a81d0b5a2eb9754`.
 
 **Release (2026-11-11):** Commit `d5e3c57`, Tag/Release `v1.1.18` mit Asset; GF übernahm automatisch (`code_updated_at` 2026-11-11T06:01:00Z, `code_size` 155842); Installationsdatei nach Entfernen der beiden Update-Zeilen zeilengleich (3026/3026, 0 Abweichungen).
+
+## 67. v1.1.19 – Nur-Tonspur-Download (2026-12-22)
+
+**Symptom:** In der Downloadauswahl gab es nur Video-Auflösungen; eine reine Tonspur (Audio-only) ließ sich nicht wählen, obwohl `extractStreams` die DASH-Audio-Formate bereits als `audioOnly` lieferte.
+
+**Ursache:** `renderPanel` zeigte ausschließlich `streams.video` (≥ 360p) und bot für `audioOnly` keine Buttons an; `runDownload('audio', …)` war im Panel nicht erreichbar. Zusätzlich wäre eine WebM/Opus-Tonspur als `.m4a` benannt und die Fortschrittsphase als „Video" gemeldet worden.
+
+**Änderung:**
+- `renderPanel`: neuer Bereich „Nur Tonspur (Audio)" unter der Videoauswahl; pro Container/Codec höchste Bitrate (AAC/MP4, Opus/WebM …), Klick → `runDownload('audio', s, label, videoId, title, null)`.
+- `runDownload`: Endung passend zum Container (`.m4a` für `audio/mp4`, `.webm` für `audio/webm`), Label für Dateinamen gesäubert; `resetProgress('Audio')` für Tonspur-Downloads; kein Merge, keine Videodatei.
+- `downloadUrl`: Fortschrittsphase kommt aus `dlPhase` (Fallback „Video") → Status zeigt „Audio".
+- CSS `.xyt-dl-audio*`; Audio-Buttons mit `data-kind="audio"`; Version 1.1.19.
+
+**Regressionstest:** `tests\test-audio-only.mjs` (Node, Exit 0) — Fehlerfall vor Fix reproduziert (Exit 1: 7 Fehlschläge: 2a/2b/2d keine Audio-Buttons, 3a-1 WebM als `.m4a`, 3a-3/3b-3/4b Phase „Video"); nach Fix 26/26 ok: `extractStreams` liefert 3 Audio-Formate; Panel rendert genau 2 Audio-Buttons (itag 140 AAC/MP4, 251 Opus/WebM) und ruft `runDownload('audio', …, null)`; Video-Buttons (1080p+360p, Merge-Entscheidung) unverändert; Audio-WebM → `.webm`, Audio-MP4 → `.m4a`, Phase „Audio", kein Merge; progressives Video und DASH-Merge-Nachbarpfade unverändert; `downloadUrl` meldet Phase „Audio" bzw. „Video". Bestehender `tests\test-range-fallback.mjs`: 16/16 ok (Exit 0).
+
+**Prüfungen:** `node --check xyt-downloader.user.js` Exit 0; `git diff --check` Exit 0. **E2E im echten Chrome** (Chrome for Testing, `dQw4w9WgXcQ`, Arbeitsdatei v1.1.19 per `GM_addStyle`-Shim injiziert): Panel zeigt „Nur Tonspur (Audio)" mit `♪ Tonspur · Opus · 137 kbps · WebM · 3.27 MB` und `♪ Tonspur · AAC · 131 kbps · MP4 · 3.29 MB`. Echter Download AAC: `… [AAC · 131 kbps].m4a`, 3.449.447 B, `ffprobe`: genau 1 Stream `codec_type=audio`, AAC, 44,1 kHz, Stereo, 213,09 s. Echter Download Opus: `… [Opus · 137 kbps].webm`, 3.433.755 B, `ffprobe`: genau 1 Stream `codec_type=audio`, Opus, 48 kHz, Stereo, 213,06 s. Konsolenlog: `DL-START: kind=audio | itag=140` bzw. `itag=251`. Firefox-Nutzertest offen (Firefox nicht automatisierbar).
+
+**Build:** `Ausgabe\xyt-downloader-v1.1.19.user.js`, 162.216 B, MD5 `e5e7ddb8c0eb4f24d3d4b73f4595a97c`, SHA-256 `09ef270c75c9a2a4290c383c5dbad6ae4593ee733d2772d89e9139b48e8098cc`; `fc /b` und MD5 identisch zur Arbeitsdatei. v1.1.18 bleibt unverändert.
